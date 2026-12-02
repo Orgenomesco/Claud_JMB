@@ -25,6 +25,8 @@ MESSAGES = {
     ("store", "ok"): "El almacén de tareas vuelve a responder.",
     ("auth", "fail"): "No se pueden obtener las claves de Cloudflare Access desde hace 30 min.",
     ("auth", "ok"): "Las claves de Cloudflare Access vuelven a estar disponibles.",
+    ("backup", "fail"): "La copia de seguridad diaria ha fallado.",
+    ("backup", "ok"): "La copia de seguridad diaria vuelve a funcionar.",
 }
 
 

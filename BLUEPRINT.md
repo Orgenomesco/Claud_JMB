@@ -73,10 +73,28 @@ Fechas-hora en UTC ISO 8601 con milisegundos (`…Z`); fechas lógicas en la zon
 | `planner/testserver.py` | Modo de prueba para las E2E: almacén falso que apunta las escrituras, reloj controlable, claves generadas, rutas `/_ctl/*`. |
 | `e2e/` | Playwright 1.63 (TESTS §2) con axe-core 4.10; perfiles iPhone y PC. |
 
+## Despliegue (Fase 5)
+
+| Fichero | Qué hace |
+|---|---|
+| `app/Dockerfile` | Imagen única (web y job) sobre `python:3.12-slim-bookworm`, dependencias fijadas en `requirements.lock`, usuario 10001 sin shell, healthcheck `/livez`, uvicorn sin log de acceso ni cabeceras de proxy. Un CA propio para construir se pasa como secreto de BuildKit (no queda en la imagen). |
+| `app/deploy/docker-compose.yml` | `web`, `job` y `cloudflared`; sin puertos publicados; `read_only`, `cap_drop: ALL`, `no-new-privileges`, `pids_limit`, `init`, `/tmp` tmpfs `noexec`, límites de memoria, logs rotados; secretos en ficheros (`allowed_emails`, `cloudflared.env`, `alert.json` opcional). Healthcheck del job por la edad de `heartbeat`. |
+| `app/deploy/preflight.sh` | Comprueba `.env`, propietario/permisos de carpetas y secretos, copias en otro disco y que `.env` y `secrets/` estén ignorados. No cambia nada ni enseña secretos. |
+| `app/deploy/check-public.sh` | Desde fuera: cada ruta sin sesión debe redirigir al login de Access o dar 401/403. |
+| `app/deploy/DEPLOY.md` | Pasos con el orden Access → túnel → ruta pública, operación y recuperación. |
+| `planner/backup.py` | Copia en caliente diaria (API de copia de SQLite + `integrity_check`) con `settings.json` y `state.json`; la hace el job a partir de las 00:30; conserva 30; aviso `backup` si falla. |
+
+### Inventario (sin secretos)
+
+- Contenedores: `planificador-web-1`, `planificador-job-1`, `planificador-cloudflared-1`; red `planificador_planner`.
+- Volúmenes: `PLANNER_DATA_PATH` → `/data` (base, estado, ajustes, eventos), `PLANNER_BACKUP_PATH` → `/backups` (solo job).
+- Secretos en `app/deploy/secrets/` del NAS: `allowed_emails` (correo permitido), `cloudflared.env` (token del túnel), `alert.json` (si se activan avisos).
+- Cloudflare: aplicación de Access (política: un correo, PIN por correo) y túnel con una ruta `https://<dominio>` → `http://web:8000`.
+
 ## Horarios (derivados de P9)
 
 Cambio de día 00:00 → job 00:05, aviso en la web 00:20, aviso externo 00:30; ponerse al día hasta las 12:00.
-(Propuesto al usuario; pendiente de confirmar. Configurables con `PLANNER_DAY_CHANGE` y `PLANNER_CATCHUP_UNTIL`.)
+(Propuesto al usuario; pendiente de confirmar. Configurables con `PLANNER_DAY_CHANGE` y `PLANNER_CATCHUP_UNTIL`.) La copia diaria va a partir de las 00:30.
 
 ## Decisiones
 
@@ -100,12 +118,16 @@ Cambio de día 00:00 → job 00:05, aviso en la web 00:20, aviso externo 00:30; 
 | 2026-12-02 | No se repinta una lista desde que se pulsa una tarjeta hasta que se suelta | SortableJS pierde la tarjeta si se sustituye durante el arrastre | Repintar siempre |
 | 2026-12-02 | El aviso de deshacer solo se pausa con ratón real encima o con foco | En táctil, el «hover» que deja un toque lo pausaba para siempre | `mouseenter` |
 | 2026-12-02 | E2E del perfil iPhone con Chromium emulando el iPhone; WebKit real con `E2E_WEBKIT=1` | La descarga de WebKit está bloqueada en el entorno de desarrollo | Saltarse el perfil |
+| 2026-12-02 | La conexión SQLite admite su uso desde varios hilos (`check_same_thread=False`), protegida por el cerrojo del adaptador | La web atiende desde el pool de hilos; sin esto todas las peticiones fallaban con la base real (detectado al probar el contenedor) | Una conexión por hilo |
+| 2026-12-02 | `PLANNER_PUBLIC_ORIGIN` obligatorio y `https` en producción | El anti-CSRF no debe deducir el origen de cabeceras | Deducirlo de `Host` |
+| 2026-12-02 | La copia la hace el job (no un contenedor aparte) | Mismo acceso a los datos y a los avisos, un servicio menos | `sqlite3 .backup` por cron del NAS |
 | 2026-12-02 | `holidays` y `tzdata` como únicas dependencias del núcleo | Festivos offline y zonas horarias también en la imagen mínima | `date-holidays` en el navegador |
 
 ## Registro de cambios
 
 - 2026-12-02 · Fase 0: onboarding (`DECISIONS.md`).
 - 2026-12-02 · Fase 1: esquema SQLite 001 y aplicador de migraciones; 33 pruebas en verde dos veces.
+- 2026-12-02 · Fase 5 (preparación): imagen, compose endurecido, copias, scripts y guía. Probado en local con Docker (web y job `healthy`, sin capacidades, solo lectura, `/tmp` sin ejecución, ficheros 600/700, copia diaria creada). Corregido: SQLite desde el pool de hilos y la app construida dos veces. Pendiente: pasos en Cloudflare y en el NAS (los hace el usuario).
 - 2026-12-02 · Fase 4: interfaz completa y modo de prueba; 30 escenarios E2E de TESTS §2 en dos perfiles (62 en verde dos veces, 2 omitidos por perfil), axe-core sin errores. Corregido en la cola de envío: recargaba el tablero cada 250 ms.
 - 2026-12-02 · Fase 3: API, autenticación, job, avisos y registro de uso. Revisión independiente de seguridad: sin fallos graves; 9 correcciones aplicadas (claves de Access sin bloquear la web, candado en la API, falsa alarma «auth», 500 sin cabeceras, avisos no enviados, duplicados en repetitivas, anotaciones a mitad, ids en eventos, detalles de validación). Pendiente para la Fase 5: `PLANNER_PUBLIC_ORIGIN` obligatorio y log de acceso de uvicorn apagado en la imagen. 257 pruebas en verde dos veces.
 - 2026-12-02 · Fase 2: núcleo (configuración, calendario, modelo, reglas, adaptador SQLite + almacén falso, reintentos); TESTS 1.1, 1.2, 1.3 (19–25) y 1.6; 162 pruebas en verde dos veces.

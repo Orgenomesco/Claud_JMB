@@ -100,10 +100,15 @@ class Env:
 
 
 def make_env(tmp_path: Path, at: datetime, *, config: AppConfig | None = None,
-             installed: str | None = "2020-01-01") -> Env:
+             installed: str | None = "2020-01-01", sqlite: bool = False) -> Env:
     config = config or AppConfig(data_dir=tmp_path)
     clock = FixedClock(at)
-    store = MemoryStore(now=clock.now)
+    if sqlite:
+        from planner.store.sqlite import SqliteStore
+
+        store = SqliteStore(tmp_path / "planner.db", now=clock.now)  # como en producción
+    else:
+        store = MemoryStore(now=clock.now)
     state = StateFile(tmp_path)
     if installed:
         state.update(lambda s: s.__setitem__("installed", installed))

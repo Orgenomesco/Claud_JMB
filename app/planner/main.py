@@ -11,6 +11,7 @@ Variables (sin secretos):
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -26,7 +27,7 @@ from planner.store.base import RetryingStore
 from planner.store.sqlite import SqliteStore
 from planner.web import create_app
 
-STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+STATIC_DIR = Path(os.environ.get("PLANNER_STATIC_DIR") or Path(__file__).resolve().parent.parent / "static")
 
 
 def _required(name: str) -> str:
@@ -57,12 +58,27 @@ def build_app() -> FastAPI:
                      allowed=load_allowed_emails(Path(_required("PLANNER_ALLOWED_EMAILS_FILE")))),
         http_jwks_fetcher(team),
     )
+    origin = public_origin()
     log("web_start", tz=cal.tz_name)
-    return create_app(planner, auth, public_origin=os.environ.get("PLANNER_PUBLIC_ORIGIN"),
-                      static_dir=STATIC_DIR)
+    return create_app(planner, auth, public_origin=origin, static_dir=STATIC_DIR)
 
 
-def __getattr__(name: str):  # ``planner.main:app`` se construye al importarlo uvicorn
+def public_origin(env: dict[str, str] | None = None) -> str:
+    """Obligatorio en producción: el anti-CSRF no debe deducir el origen de cabeceras del cliente."""
+    env = os.environ if env is None else env
+    v = env.get("PLANNER_PUBLIC_ORIGIN", "").strip().rstrip("/")
+    if not re.fullmatch(r"https://[a-z0-9.-]+(:\d{1,5})?", v):
+        raise RuntimeError("PLANNER_PUBLIC_ORIGIN debe ser https://dominio (sin ruta)")
+    return v
+
+
+_APP: FastAPI | None = None
+
+
+def __getattr__(name: str):  # ``planner.main:app`` se construye (una sola vez) al pedirlo uvicorn
+    global _APP
     if name == "app":
-        return build_app()
+        if _APP is None:
+            _APP = build_app()
+        return _APP
     raise AttributeError(name)

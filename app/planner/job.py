@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import time as _time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -17,6 +18,7 @@ from typing import Any, Callable
 from planner import rules as R
 from planner.clock import Calendar, Clock, SystemClock
 from planner.config import AppConfig, SettingsFile
+from planner.backup import DEFAULT_KEEP, backup
 from planner.events import EventLog
 from planner.fsutil import atomic_write_text
 from planner.log import log
@@ -50,6 +52,8 @@ class Job:
     notifier: Notifier = field(default_factory=NullNotifier)
     events: EventLog | None = None
     heartbeat_path: Path | None = None
+    backup_dir: Path | None = None
+    backup_keep: int = DEFAULT_KEEP
     _store_down_since: datetime | None = field(default=None, init=False)
 
     # --- utilidades -------------------------------------------------------------------
@@ -236,9 +240,20 @@ class Job:
             self._alert("auth", False)
 
     def housekeeping(self) -> None:
+        cal = self.calendar()
+        now = self.clock.now()
+        today = cal.logical_day(now)
         if self.events is not None:
-            for name in self.events.purge(self.calendar().logical_day(self.clock.now())):
+            for name in self.events.purge(today):
                 log("events_purged", file=name)
+        # Copia diaria, cuando el job del día ya ha tenido su oportunidad (00:30 con cambio a 00:00).
+        if self.backup_dir is not None and now >= cal.alert_time(today):
+            try:
+                backup(self.config.data_dir, self.backup_dir, today, keep=self.backup_keep)
+                self._alert("backup", False)
+            except Exception as e:
+                log("backup_failed", error=type(e).__name__)
+                self._alert("backup", True)
 
     def loop(self, sleep: Callable[[float], None] = _time.sleep, interval_s: float = 30) -> None:
         while True:
@@ -269,6 +284,8 @@ def build(config: AppConfig, store: Store | None = None, clock: Clock | None = N
         notifier=load_notifier(_secret_path("PLANNER_ALERT_FILE")),
         events=EventLog(data),
         heartbeat_path=data / "heartbeat",
+        backup_dir=_secret_path("PLANNER_BACKUP_DIR"),
+        backup_keep=int(os.environ.get("PLANNER_BACKUP_KEEP", DEFAULT_KEEP)),
     )
 
 
