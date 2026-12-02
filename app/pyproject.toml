@@ -3,7 +3,7 @@ name = "planner"
 version = "0.1.0"
 description = "Planificador diario personal (daily-planner-kit 0.1.0)"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = ["holidays>=0.60", "tzdata>=2024.1"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
