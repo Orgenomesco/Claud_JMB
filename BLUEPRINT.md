@@ -35,10 +35,35 @@ Fechas-hora en UTC ISO 8601 con milisegundos (`…Z`); fechas lógicas en la zon
 | `planner/store/sqlite.py` | Adaptador SQLite: traduce tipos (fechas `AAAA-MM-DD`, fechas-hora UTC), filtros a SQL parametrizado, errores a `StoreError` (MIT duplicada → 409), escrituras en serie. |
 | `planner/store/memory.py` | Almacén falso con el mismo contrato, fallos inyectables y consultas desfasadas (`freeze_queries`). |
 
+## API y job (Fase 3)
+
+| Módulo | Qué hace |
+|---|---|
+| `planner/web.py` | FastAPI: rutas de SPEC §8. Middleware: cabeceras (CSP `default-src 'self'` sin inline, `X-Frame-Options`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`, COOP/CORP, HSTS), `Cache-Control: no-store` en `/api`, `/health` y `/livez`; anti-CSRF en POST/PUT/PATCH/DELETE de `/api` (solo `application/json` y mismo origen por `Origin` y/o `Sec-Fetch-Site`; sin ninguna de las dos → 403); log de acceso sin `/livez` ni `/health` y con los ids sustituidos por `{id}`. Cuerpo ≤ 256 KB. |
+| `planner/auth.py` | JWT de Cloudflare Access (cabecera `Cf-Access-Jwt-Assertion` o cookie `CF_Authorization`): solo RS256, `kid` conocido, `aud`, `iss = https://<equipo>`, `exp`/`iat` obligatorios, correo en la lista permitida. Claves cacheadas 1 h; `kid` desconocido → una recarga como mucho por minuto; sin claves → 503. |
+| `planner/service.py` | Casos de uso: tablero, acciones, lote (≤ 50, en orden, `tmp`), abrir/cerrar el día (409 si cambió el día lógico; relectura consistente antes de mover), hechas esta semana, historial (§8.1), Inbox (captura propia con SQLite), ajustes, eventos y salud (cache 60 s). |
+| `planner/job.py` | Job: espera a las 00:05 de un laborable, pasos a–h con estado en `state.json`, reanuda desde el paso que falló, reintentos 5·5·5·15·15·30… min (30 si 4xx), pone al día hasta las 12:00 y después `expired`, no corre el día de la instalación, `--rerun-today`. Avisos solo al cambiar de estado (`job`, `store`, `auth`). Borra eventos de más de 6 meses. Escribe `heartbeat`. |
+| `planner/state.py` | `state.json` (lectura-modificación-escritura atómica con `flock`) y `WriteLock` (cerrojo de escrituras entre web y job). |
+| `planner/events.py`, `ux_report.py` | Registro de uso: lista cerrada de campos, textos solo `[A-Za-z0-9_:.-]` (no cabe un título), ≤ 200 por envío, 600; informe `ux-report --days 7`. |
+| `planner/notify.py` | Webhook genérico/ntfy desde un fichero secreto (`PLANNER_ALERT_FILE`); sin fichero, desactivado. |
+| `planner/log.py` | `[evento] clave=valor`; cualquier valor que no sea un identificador corto se escribe como `?`. |
+
+### Operación
+
+- Web: `uvicorn planner.main:app --no-access-log` (variables en `planner/main.py`: `PLANNER_ACCESS_TEAM_DOMAIN`, `PLANNER_ACCESS_AUD`, `PLANNER_ALLOWED_EMAILS_FILE`, `PLANNER_PUBLIC_ORIGIN`, `PLANNER_DATA_DIR`).
+- Job: `planner-job` (bucle), `planner-job --once`, `planner-job --rerun-today`.
+- Informe de uso: `ux-report --days 7`.
+- Secretos (fuera de git, 600): fichero de correos permitidos y, si se activa, fichero del canal de avisos.
+
+### Recuperación
+
+- Job caducado o fallido: `planner-job --rerun-today` (seguro de repetir: el paso a solo actúa una vez por día; b no sube lo que f metió hoy en Mañana; r no duplica).
+- `state.json` o `settings.json` corruptos: se usan valores por defecto (se registra `state_corrupt` / se ignora el fichero); el contenido de las tareas está solo en SQLite.
+
 ## Horarios (derivados de P9)
 
 Cambio de día 00:00 → job 00:05, aviso en la web 00:20, aviso externo 00:30; ponerse al día hasta las 12:00.
-(Propuesto al usuario; pendiente de confirmar.)
+(Propuesto al usuario; pendiente de confirmar. Configurables con `PLANNER_DAY_CHANGE` y `PLANNER_CATCHUP_UNTIL`.)
 
 ## Decisiones
 
@@ -49,6 +74,10 @@ Cambio de día 00:00 → job 00:05, aviso en la web 00:20, aviso externo 00:30; 
 | 2026-12-02 | Versión del esquema en `PRAGMA user_version` | Atómica con la migración, sin tabla extra | Tabla `schema_migrations` |
 | 2026-12-02 | El paso b no sube a Hoy lo que el paso f o abrir el cierre metieron en Mañana ese mismo día (`keep`) | Si no, `--rerun-today` tras un job completo subiría a Hoy lo preparado para el siguiente laborable | Repetir b sin filtro |
 | 2026-12-02 | Una delegada movida a mano fuera de Hoy a cualquier columna pasa a `not_started` | SPEC §5 «mover a mano una delegada»; también desde la columna Delegadas | Solo cuando estaba en Hoy |
+| 2026-12-02 | El paso a del job solo actúa una vez por día (marca: `carried.date`) | Con `--rerun-today`, repetir a sacaba de Hoy lo que b acababa de subir | Marcar `closed = P` (mezclaría cierre manual y automático) |
+| 2026-12-02 | El servidor no impide mover una tarea con candado | SPEC §5 sí permite «mover a mano una delegada fuera de Hoy»; el candado lo aplica la interfaz | Rechazar en la API |
+| 2026-12-02 | Tarea inexistente → 404; rechazo del almacén → 400; almacén caído → 502 | Códigos de SPEC §8 | Todo 502 |
+| 2026-12-02 | Los textos del registro de uso solo admiten `[A-Za-z0-9_:.-]` | Imposible guardar un título o un nombre aunque el cliente se equivoque | Solo límite de longitud |
 | 2026-12-02 | `holidays` y `tzdata` como únicas dependencias del núcleo | Festivos offline y zonas horarias también en la imagen mínima | `date-holidays` en el navegador |
 
 ## Registro de cambios
