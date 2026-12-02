@@ -44,7 +44,7 @@ Fechas-hora en UTC ISO 8601 con milisegundos (`…Z`); fechas lógicas en la zon
 | `planner/service.py` | Casos de uso: tablero, acciones, lote (≤ 50, en orden, `tmp`), abrir/cerrar el día (409 si cambió el día lógico; relectura consistente antes de mover), hechas esta semana, historial (§8.1), Inbox (captura propia con SQLite), ajustes, eventos y salud (cache 60 s). |
 | `planner/job.py` | Job: espera a las 00:05 de un laborable, pasos a–h con estado en `state.json`, reanuda desde el paso que falló, reintentos 5·5·5·15·15·30… min (30 si 4xx), pone al día hasta las 12:00 y después `expired`, no corre el día de la instalación, `--rerun-today`. Avisos solo al cambiar de estado (`job`, `store`, `auth`). Borra eventos de más de 6 meses. Escribe `heartbeat`. |
 | `planner/state.py` | `state.json` (lectura-modificación-escritura atómica con `flock`) y `WriteLock` (cerrojo de escrituras entre web y job). |
-| `planner/events.py`, `ux_report.py` | Registro de uso: lista cerrada de campos, textos solo `[A-Za-z0-9_:.-]` (no cabe un título), ≤ 200 por envío, 600; informe `ux-report --days 7`. |
+| `planner/events.py`, `ux_report.py` | Registro de uso: lista cerrada de campos, textos solo `[A-Za-z0-9_:.-]` (no cabe un título) y sin nada con forma de id (UUID, `tmp-…`, hexadecimal largo salvo en `sid`), ≤ 200 por envío, 600; informe `ux-report --days 7`. |
 | `planner/notify.py` | Webhook genérico/ntfy desde un fichero secreto (`PLANNER_ALERT_FILE`); sin fichero, desactivado. |
 | `planner/log.py` | `[evento] clave=valor`; cualquier valor que no sea un identificador corto se escribe como `?`. |
 
@@ -75,7 +75,12 @@ Cambio de día 00:00 → job 00:05, aviso en la web 00:20, aviso externo 00:30; 
 | 2026-12-02 | El paso b no sube a Hoy lo que el paso f o abrir el cierre metieron en Mañana ese mismo día (`keep`) | Si no, `--rerun-today` tras un job completo subiría a Hoy lo preparado para el siguiente laborable | Repetir b sin filtro |
 | 2026-12-02 | Una delegada movida a mano fuera de Hoy a cualquier columna pasa a `not_started` | SPEC §5 «mover a mano una delegada»; también desde la columna Delegadas | Solo cuando estaba en Hoy |
 | 2026-12-02 | El paso a del job solo actúa una vez por día (marca: `carried.date`) | Con `--rerun-today`, repetir a sacaba de Hoy lo que b acababa de subir | Marcar `closed = P` (mezclaría cierre manual y automático) |
-| 2026-12-02 | El servidor no impide mover una tarea con candado | SPEC §5 sí permite «mover a mano una delegada fuera de Hoy»; el candado lo aplica la interfaz | Rechazar en la API |
+| 2026-12-02 | Con candado, la API solo acepta completar/reabrir (resto → 409 `locked`) | SPEC §2; la regla «mover a mano una delegada» se aplica a las delegadas de su columna. Corrige la decisión anterior tras la revisión | Dejarlo solo a la interfaz |
+| 2026-12-02 | Reabrir una tarea que no está hecha no cambia nada | Evita quitar una delegación por error | Forzar `not_started` |
+| 2026-12-02 | Las claves de Access se intentan descargar como mucho una vez por minuto; si fallan se usan las de la caché | Una caída de Cloudflare no puede congelar la web ni tumbar el healthcheck | Reintentar en cada petición |
+| 2026-12-02 | La autenticación y el almacén corren en el pool de hilos | Son E/S bloqueante (red, SQLite, `flock`) | Handlers `async` directos |
+| 2026-12-02 | Los avisos solo se dan por enviados si el envío funciona | Un webhook caído no puede perder el aviso | Marcar antes de enviar |
+| 2026-12-02 | Paso a, paso f y abrir el cierre apuntan cada id justo después de moverlo; la repetitiva se apunta como pendiente antes de crearla | Un fallo a mitad no deja movimientos sin registrar ni duplica tareas | Apuntar al final |
 | 2026-12-02 | Tarea inexistente → 404; rechazo del almacén → 400; almacén caído → 502 | Códigos de SPEC §8 | Todo 502 |
 | 2026-12-02 | Los textos del registro de uso solo admiten `[A-Za-z0-9_:.-]` | Imposible guardar un título o un nombre aunque el cliente se equivoque | Solo límite de longitud |
 | 2026-12-02 | `holidays` y `tzdata` como únicas dependencias del núcleo | Festivos offline y zonas horarias también en la imagen mínima | `date-holidays` en el navegador |
@@ -84,4 +89,5 @@ Cambio de día 00:00 → job 00:05, aviso en la web 00:20, aviso externo 00:30; 
 
 - 2026-12-02 · Fase 0: onboarding (`DECISIONS.md`).
 - 2026-12-02 · Fase 1: esquema SQLite 001 y aplicador de migraciones; 33 pruebas en verde dos veces.
+- 2026-12-02 · Fase 3: API, autenticación, job, avisos y registro de uso. Revisión independiente de seguridad: sin fallos graves; 9 correcciones aplicadas (claves de Access sin bloquear la web, candado en la API, falsa alarma «auth», 500 sin cabeceras, avisos no enviados, duplicados en repetitivas, anotaciones a mitad, ids en eventos, detalles de validación). Pendiente para la Fase 5: `PLANNER_PUBLIC_ORIGIN` obligatorio y log de acceso de uvicorn apagado en la imagen. 257 pruebas en verde dos veces.
 - 2026-12-02 · Fase 2: núcleo (configuración, calendario, modelo, reglas, adaptador SQLite + almacén falso, reintentos); TESTS 1.1, 1.2, 1.3 (19–25) y 1.6; 162 pruebas en verde dos veces.

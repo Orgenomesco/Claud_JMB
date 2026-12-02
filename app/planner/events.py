@@ -27,6 +27,9 @@ _EV = re.compile(r"^[a-z0-9_:.\-]{1,40}$")
 # Los textos son identificadores de controles, no frases: así no cabe un título ni un nombre.
 _TOKEN = re.compile(r"^[A-Za-z0-9_:.\-]*$")
 _FILE = re.compile(r"^(\d{4})-(\d{2})\.jsonl$")
+# Nunca ids: UUID (o trozos), ids provisionales ``tmp-…`` ni tiras largas de hexadecimal.
+_ID_LIKE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}|(^|[^A-Za-z])tmp-")
+_HEX_RUN = re.compile(r"[0-9a-fA-F]{12,}")  # salvo en ``sid`` (sesión aleatoria del navegador)
 
 
 class EventsError(ValueError):
@@ -43,7 +46,8 @@ def sanitize(ev: Any) -> dict[str, Any] | None:
     out: dict[str, Any] = {}
     for k, v in ev.items():
         if k in TEXT_FIELDS:
-            if isinstance(v, str) and len(v) <= TEXT_FIELDS[k] and _TOKEN.match(v):
+            if isinstance(v, str) and len(v) <= TEXT_FIELDS[k] and _TOKEN.match(v) \
+                    and not _ID_LIKE.search(v) and (k == "sid" or not _HEX_RUN.search(v)):
                 out[k] = v
         elif k in NUMBER_FIELDS or (isinstance(k, str) and _COUNT_FIELD.match(k)):
             if isinstance(v, bool):

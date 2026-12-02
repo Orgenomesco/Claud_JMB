@@ -22,7 +22,7 @@ from planner.fsutil import atomic_write_text
 from planner.log import log
 from planner.model import Task
 from planner.notify import Notifier, NullNotifier, load_notifier
-from planner.state import StateFile, WriteLock, ids_for
+from planner.state import StateFile, WriteLock, add_id, ids_for
 from planner.store.base import Store, StoreError
 
 ALERT_DOWN_MIN = 30
@@ -78,14 +78,19 @@ class Job:
             tasks = self._tasks()
             st = self.state.load()
             if step == "a":
-                if (st.get("carried") or {}).get("date") == ctx.today.isoformat():
+                carried = st.get("carried") or {}
+                if carried.get("date") == ctx.today.isoformat() and carried.get("done"):
                     return 0  # ya actuó hoy: repetirlo sacaría de Hoy lo que el paso b acaba de subir
+                if carried.get("date") != ctx.today.isoformat():
+                    self.state.update(lambda s: s.__setitem__(
+                        "carried", {"date": ctx.today.isoformat(), "ids": [], "done": False}))
                 ops = R.step_a(tasks, ctx, _d(st.get("closed")))
-                n = self._apply(ops)
-                ids = sorted(i for i, _ in ops)
-                self.state.update(lambda s: s.__setitem__(
-                    "carried", {"date": ctx.today.isoformat(), "ids": ids}))
-                return n
+                for tid, changes in ops:  # cada id se apunta justo después de moverlo
+                    self.store.update(tid, changes)
+                    self.state.update(lambda s, i=tid: add_id(s, "carried", ctx.today, i))
+                    self.heartbeat()
+                self.state.update(lambda s: s["carried"].__setitem__("done", True))
+                return len(ops)
             if step == "b":
                 return self._apply(R.step_b(tasks, ctx, keep=ids_for(st, "auto_tomorrow", ctx.today)))
             if step == "c":
@@ -96,24 +101,36 @@ class Job:
                 return self._apply(R.step_e(tasks, ctx))
             if step == "f":
                 ops = R.step_f(tasks, ctx)
-                n = self._apply(ops)
-                moved = {i for i, _ in ops}
-
-                def rec(s):
-                    prev = ids_for(s, "auto_tomorrow", ctx.today)
-                    s["auto_tomorrow"] = {"date": ctx.today.isoformat(), "ids": sorted(prev | moved)}
-
-                self.state.update(rec)
-                return n
+                for tid, changes in ops:
+                    self.store.update(tid, changes)
+                    self.state.update(lambda s, i=tid: add_id(s, "auto_tomorrow", ctx.today, i))
+                    self.heartbeat()
+                return len(ops)
             if step == "r":
                 templates = self.settings_file.load().recurring
+                recur = st.get("recur") or {}
+                today_iso = ctx.today.isoformat()
                 n = 0
-                for tpl_id, fields in R.step_r(tasks, ctx, templates, st.get("recur") or {}):
-                    row = self.store.create("tasks", fields)
-                    self.state.update(lambda s, i=row["id"], t=tpl_id: s.setdefault("recur", {}).__setitem__(
-                        t, {"task": i, "date": ctx.today.isoformat()}))
+                for tpl_id, fields in R.step_r(tasks, ctx, templates, recur):
+                    last = recur.get(tpl_id) or {}
+                    existing = None
+                    if last.get("pending") and last.get("date") == today_iso:
+                        # Un intento anterior se cortó entre apuntar y confirmar: ¿llegó a crearla?
+                        existing = next(
+                            (t for t in tasks if t.is_open and t.title == fields["title"]
+                             and t.created is not None and ctx.cal.logical_day(t.created) == ctx.today),
+                            None,
+                        )
+                    if existing is None:
+                        self.state.update(lambda s, t=tpl_id: s.setdefault("recur", {}).__setitem__(
+                            t, {"task": None, "date": today_iso, "pending": True}))
+                        tid = self.store.create("tasks", fields)["id"]
+                        n += 1
+                    else:
+                        tid = existing.id
+                    self.state.update(lambda s, i=tid, t=tpl_id: s.setdefault("recur", {}).__setitem__(
+                        t, {"task": i, "date": today_iso}))
                     self.heartbeat()
-                    n += 1
                 return n
             if step == "h":
                 return self._apply(R.step_h(tasks, ctx))
@@ -185,9 +202,11 @@ class Job:
         old = (st.get("alerts") or {}).get(key, "ok")
         if old == new:
             return
-        self.state.update(lambda s: s.setdefault("alerts", {}).__setitem__(key, new))
         sent = self.notifier.send(key, new)
         log("alert", key=key, state=new, sent=sent)
+        # Si el canal está activo y el envío falló, no se da por avisado: se reintenta en la próxima vuelta.
+        if sent or not getattr(self.notifier, "enabled", True):
+            self.state.update(lambda s: s.setdefault("alerts", {}).__setitem__(key, new))
 
     def check_alerts(self) -> None:
         now = self.clock.now()
@@ -272,6 +291,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.once:
         print(job.tick())
         job.check_alerts()
+        job.housekeeping()
         return
     log("job_start")
     job.loop()

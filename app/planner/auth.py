@@ -79,12 +79,19 @@ class AccessAuth:
     # --- claves ------------------------------------------------------------------
 
     def _refresh(self, force: bool = False) -> None:
+        """Descarga las claves si han caducado (o si se fuerza por un ``kid`` nuevo).
+
+        Como mucho un intento por minuto, se fuerce o no: si Cloudflare no responde, cada petición
+        no vuelve a esperar a la red; se siguen usando las claves en caché (aunque hayan caducado).
+        """
         now = self._monotonic()
         with self._lock:
             fresh = self._fetched_at is not None and now - self._fetched_at < KEYS_TTL_S
             if fresh and not force:
                 return
-            if force and self._last_try is not None and now - self._last_try < REFRESH_MIN_INTERVAL_S:
+            if self._last_try is not None and now - self._last_try < REFRESH_MIN_INTERVAL_S:
+                if not self._keys:
+                    raise AuthError(503, "keys_unavailable")
                 return
             self._last_try = now
             try:
@@ -99,7 +106,9 @@ class AccessAuth:
                 self._fetched_at = now
                 self.keys_ok = True
             except Exception:  # red, JSON, formato: se trata igual
-                self.keys_ok = False
+                # Solo cuenta como caída (alerta «auth») si ya no quedan claves vigentes.
+                if not fresh:
+                    self.keys_ok = False
                 if not self._keys:
                     raise AuthError(503, "keys_unavailable") from None
 

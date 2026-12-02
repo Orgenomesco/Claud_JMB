@@ -117,3 +117,14 @@ def test_ux_report():
     r = report(events)
     assert "≤ 5 min: 1/2" in r and "arrastre 1 · menú 1" in r and "menu:tomorrow (1)" in r
     assert "abandonados: 1" in r and "Toques en zona muerta" in r
+
+
+def test_events_reject_id_like_values():
+    tid = "3f2b8c1e-9a7d-4e21-b0c4-5d6e7f8a9b0c"
+    assert sanitize({"ev": "click", "el": tid}) == {"ev": "click"}
+    assert sanitize({"ev": "click", "el": "card:" + tid[:13]}) == {"ev": "click"}
+    assert sanitize({"ev": "click", "code": "tmp-k3j2"}) == {"ev": "click"}
+    assert sanitize({"ev": "click", "code": "deadbeefcafe1234"}) == {"ev": "click"}
+    assert sanitize({"ev": "click", "el": "menu:tomorrow", "sid": "a1b2c3d4e5f60718"}) == {
+        "ev": "click", "el": "menu:tomorrow", "sid": "a1b2c3d4e5f60718"}
+    assert sanitize({"ev": "click", "el": "attempt-1"}) == {"ev": "click", "el": "attempt-1"}

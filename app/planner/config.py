@@ -145,7 +145,7 @@ def validate_tz(value: Any) -> str:
         raise ValueError("zona horaria no válida")
     try:
         ZoneInfo(value)
-    except (ZoneInfoNotFoundError, ValueError):
+    except Exception:  # ZoneInfoNotFoundError, ValueError, IsADirectoryError ("Europe")…
         raise ValueError("zona horaria no válida") from None
     return value
 

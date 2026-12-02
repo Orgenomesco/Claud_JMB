@@ -33,11 +33,15 @@ class Notifier(Protocol):
 
 
 class NullNotifier:
+    enabled = False
+
     def send(self, key: str, state: str) -> bool:
         return False
 
 
 class WebhookNotifier:
+    enabled = True
+
     def __init__(self, conf: dict[str, Any], post: Callable[..., Any] | None = None):
         if not isinstance(conf.get("url"), str) or not conf["url"].startswith("https://"):
             raise ValueError("aviso: url https obligatoria")

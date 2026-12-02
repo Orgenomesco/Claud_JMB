@@ -16,7 +16,7 @@ from planner.config import AppConfig, Settings, SettingsFile
 from planner.events import EventLog, EventsError
 from planner.log import log
 from planner.model import EFFORTS, Op, Task
-from planner.state import StateFile, WriteLock, ids_for
+from planner.state import StateFile, WriteLock, add_id, ids_for
 from planner.store.base import Store, StoreError
 
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -287,6 +287,8 @@ class Planner:
             args["due"] = v_date(body.get("due"), ctx.today, "due", optional=True)
         with self.lock():
             t = self._load_task(tid)
+            if R.is_locked(t) and op != "complete":
+                raise ApiError(409, "locked")  # con candado: solo completar o reabrir
             if op == "move":
                 ops = R.move(t, args["to"], ctx)
             elif op == "complete":
@@ -326,8 +328,15 @@ class Planner:
             inbox_id = v_id(inbox_id)
         fields = R.new_task(title, ctx, due=due, effort=effort, inbox_id=inbox_id, to=to)
         with self.lock():
-            if inbox_id is not None and self.store.get(inbox_id).get("_db") != "inbox":
-                raise bad("inbox_id")
+            if inbox_id is not None:
+                try:
+                    note = self.store.get(inbox_id)
+                except StoreError as e:
+                    if e.status == 404:
+                        raise bad("inbox_id") from None
+                    raise
+                if note.get("_db") != "inbox":
+                    raise bad("inbox_id")
             row = self.store.create("tasks", fields)
         log("task_action", op="create", to=fields["day"], inbox=inbox_id is not None)
         return self.task_json(Task.from_row(row), ctx)
@@ -379,15 +388,10 @@ class Planner:
             state = self.state.load()
             already = ids_for(state, "auto_tomorrow", ctx.today)
             ops = R.close_start(self._tasks(OPEN), ctx, already)
-            self._apply(ops)
+            for tid, changes in ops:
+                self.store.update(tid, changes)
+                self.state.update(lambda s, i=tid: add_id(s, "auto_tomorrow", ctx.today, i))
             moved = [i for i, _ in ops]
-
-            def rec(s):
-                prev = ids_for(s, "auto_tomorrow", ctx.today)
-                s["auto_tomorrow"] = {"date": ctx.today.isoformat(), "ids": sorted(prev | set(moved))}
-
-            if moved:
-                self.state.update(rec)
         log("close_start", date=ctx.today, moved=len(moved))
         return self.board()
 

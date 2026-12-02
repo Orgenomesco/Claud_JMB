@@ -154,6 +154,8 @@ def delegate(t: Task, name: str, when: date, ctx: DayCtx) -> list[Op]:
 def complete(t: Task, done: bool, ctx: DayCtx) -> list[Op]:
     if done:
         return [(t.id, {"status": "completed", "completed_on": ctx.today})]
+    if not t.is_completed:
+        return []  # reabrir algo que no está hecho no cambia nada (ni quita una delegación)
     return [(t.id, {"status": "not_started", "completed_on": None})]
 
 
@@ -355,7 +357,7 @@ def step_r(
         if not recurring_due(tpl, ctx):
             continue
         last = recur.get(tpl.id) or {}
-        if last.get("date") == ctx.today.isoformat():
+        if last.get("date") == ctx.today.isoformat() and not last.get("pending"):
             continue
         prev = by_id.get(last.get("task", ""))
         if prev is not None and prev.is_open:

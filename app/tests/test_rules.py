@@ -161,7 +161,11 @@ def test_complete_uses_logical_day():
     ctx = ctx_on(today, cal)
     t = task(day="today")
     assert one(R.complete(t, True, ctx)) == {"status": "completed", "completed_on": WED}
-    assert one(R.complete(t, False, ctx)) == {"status": "not_started", "completed_on": None}
+    done = t.apply({"status": "completed", "completed_on": WED})
+    assert one(R.complete(done, False, ctx)) == {"status": "not_started", "completed_on": None}
+    # Reabrir algo que no está hecho no hace nada (no le quita la delegación).
+    delegated = task(status="blocked", delegated_to="Ana", follow_up=FRI)
+    assert R.complete(delegated, False, ctx) == []
 
 
 # 18

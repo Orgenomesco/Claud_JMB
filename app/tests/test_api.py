@@ -440,3 +440,111 @@ def test_bad_json_body(env):
     r = env.client.post("/api/tasks", content=b"{no json", headers={**env.headers(),
                                                                      "Content-Type": "application/json"})
     assert r.status_code == 400
+
+
+# --- Correcciones de la revisión independiente -------------------------------------------
+
+
+def test_keys_outage_does_not_refetch_every_request(env):
+    assert env.get("/api/me").status_code == 200
+    env.jwks.fail = True
+    env.auth._fetched_at = -10**9  # caducadas
+    env.auth._last_try = None
+    calls = env.jwks.calls
+    for _ in range(5):
+        assert env.get("/api/me").status_code == 200  # se usan las claves en caché
+    assert env.jwks.calls == calls + 1  # un solo intento por minuto
+
+
+def test_keys_never_loaded_and_no_refetch_within_minute(env):
+    env.jwks.fail = True
+    assert env.get("/api/me").status_code == 503
+    assert env.get("/api/me").status_code == 503
+    assert env.jwks.calls == 1
+
+
+def test_failed_forced_refresh_with_fresh_cache_is_not_an_outage(env):
+    assert env.get("/api/me").status_code == 200
+    env.jwks.fail = True
+    env.auth._last_try = None
+    assert env.client.get("/api/me", headers={"Cf-Access-Jwt-Assertion": token(kid="nueva")}).status_code == 403
+    assert env.auth.keys_ok is True
+    assert env.get("/api/me").status_code == 200
+    assert env.planner.state.load()["auth_down_since"] is None
+
+
+def test_locked_task_only_complete_or_reopen(env):
+    tid = env.seed(day="today", status="blocked", delegated_to="Ana", follow_up=WED)
+    for body in ({"op": "move", "to": "waiting"}, {"op": "schedule", "date": "2027-01-20"},
+                 {"op": "delegate", "name": "Luis", "date": "2027-01-20"},
+                 {"op": "mit", "date": WED.isoformat()}, {"op": "unmit"},
+                 {"op": "edit", "title": "x", "due": None}, {"op": "delete"}):
+        r = env.post(f"/api/tasks/{tid}", body)
+        assert r.status_code == 409 and r.json() == {"error": "locked"}, body
+    assert env.task(tid)["status"] == "blocked"
+    assert env.post(f"/api/tasks/{tid}", {"op": "complete", "done": True}).status_code == 200
+    assert env.post(f"/api/tasks/{tid}", {"op": "complete", "done": False}).status_code == 200
+    # Una delegada en su columna (sin candado) sí se puede mover: deja de estar delegada.
+    other = env.seed(status="blocked", delegated_to="Ana", follow_up=FRI)
+    assert env.post(f"/api/tasks/{other}", {"op": "move", "to": "tomorrow"}).status_code == 200
+    assert env.task(other)["status"] == "not_started"
+
+
+def test_bad_tz_is_400_not_500(env):
+    for tz in ("Europe", "America", "", "UTC/../Europe/Madrid"):
+        assert env.post("/api/settings", {"tz": tz}).status_code == 400, tz
+
+
+def test_unhandled_error_has_security_headers(env, monkeypatch):
+    def boom():
+        raise RuntimeError("detalle interno")
+
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(env.planner, "board", boom)
+    client = TestClient(env.client.app, base_url=ORIGIN, raise_server_exceptions=False)
+    r = client.get("/api/board", headers=env.headers())
+    assert r.status_code == 500 and r.json() == {"error": "internal"}
+    assert r.headers["x-frame-options"] == "DENY" and r.headers["cache-control"] == "no-store"
+    assert "detalle" not in r.text
+
+
+def test_deep_json_and_big_body(env):
+    deep = b"[" * 100000 + b"]" * 100000
+    r = env.client.post("/api/tasks", content=deep, headers={**env.headers(),
+                                                              "Content-Type": "application/json"})
+    assert r.status_code == 400
+    big = b'{"title":"' + b"x" * (300 * 1024) + b'"}'
+    r = env.client.post("/api/tasks", content=big, headers={**env.headers(),
+                                                             "Content-Type": "application/json"})
+    assert r.status_code == 400 and r.json() == {"error": "too_large"}
+
+
+def test_missing_inbox_id_is_400(env):
+    r = env.post("/api/tasks", {"title": "x", "inbox_id": "00000000-0000-4000-8000-000000000000"})
+    assert r.status_code == 400 and r.json() == {"error": "inbox_id"}
+
+
+def test_close_start_records_each_id_even_if_store_fails(env):
+    a = env.seed(title="a", due=THU)
+    b = env.seed(title="b", due=THU)
+    real_update = env.store.update
+    calls = {"n": 0}
+
+    def flaky(tid, fields):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise StoreError(503, "down")
+        return real_update(tid, fields)
+
+    env.store.update = flaky
+    assert env.post("/api/close/start", {"date": WED.isoformat()}).status_code == 502
+    env.store.update = real_update
+    moved = [t for t in (a, b) if env.task(t)["day"] == "tomorrow"]
+    assert len(moved) == 1
+    assert env.planner.state.load()["auto_tomorrow"]["ids"] == moved
+    # El usuario saca la que se movió; al reabrir el cierre no vuelve a entrar, la otra sí.
+    env.post(f"/api/tasks/{moved[0]}", {"op": "move", "to": "waiting"})
+    env.post("/api/close/start", {"date": WED.isoformat()})
+    assert env.task(moved[0])["day"] == "waiting"
+    assert all(env.task(t)["day"] == "tomorrow" for t in (a, b) if t != moved[0])

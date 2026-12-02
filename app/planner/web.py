@@ -11,6 +11,7 @@ from typing import Any, Awaitable, Callable
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from planner.auth import COOKIE, HEADER, AccessAuth, AuthError
@@ -78,7 +79,11 @@ class Security(BaseHTTPMiddleware):
             log("csrf_denied", method=request.method)
             response: Response = err(403, "csrf")
         else:
-            response = await call_next(request)
+            try:
+                response = await call_next(request)
+            except Exception as e:  # nunca una respuesta sin cabeceras ni con detalles internos
+                log("unhandled_error", error=type(e).__name__)
+                response = err(500, "internal")
         for k, v in SECURITY_HEADERS.items():
             response.headers.setdefault(k, v)
         if path.startswith("/api/") or path in ("/health", "/livez"):
@@ -122,23 +127,35 @@ def create_app(
             note_auth_keys()
 
     async def body_of(request: Request) -> Any:
-        raw = await request.body()
-        if len(raw) > MAX_BODY:
+        if request.method not in UNSAFE:
+            return None
+        declared = request.headers.get("content-length")
+        if declared is not None and (not declared.isdigit() or int(declared) > MAX_BODY):
             raise ApiError(400, "too_large")
+        chunks, size = [], 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_BODY:
+                raise ApiError(400, "too_large")
+            chunks.append(chunk)
+        raw = b"".join(chunks)
         try:
             return json.loads(raw or b"null")
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
             raise ApiError(400, "json") from None
 
     def route(fn: Callable[..., Any]):
-        async def handler(request: Request):
+        """Lee el cuerpo en el bucle de eventos; autenticación y almacén van a otro hilo
+        (son E/S bloqueante: red de Cloudflare, SQLite, ``flock``) para no congelar la web."""
+
+        def work(request: Request, body: Any) -> Response:
             try:
                 user = user_of(request)
             except AuthError as e:
                 log("auth_denied", reason=e.reason)
                 return err(e.status, "auth")
             try:
-                return JSONResponse(await fn(request, user))
+                return JSONResponse(fn(request, user, body))
             except ApiError as e:
                 return err(e.status, e.code)
             except StoreError as e:
@@ -146,6 +163,13 @@ def create_app(
                 if e.status == 404:
                     return err(404, "not_found")
                 return err(400, "rejected") if e.rejected else err(502, "store")
+
+        async def handler(request: Request):
+            try:
+                body = await body_of(request)
+            except ApiError as e:
+                return err(e.status, e.code)
+            return await run_in_threadpool(work, request, body)
 
         return handler
 
@@ -158,54 +182,54 @@ def create_app(
     @app.get("/health")
     async def health():
         try:
-            status = planner.health(monotonic)
+            status = await run_in_threadpool(planner.health, monotonic)
         except Exception:
             status = "unknown"
         return {"ok": True, "store": status}
 
     # --- API -----------------------------------------------------------------------------
 
-    async def me(request, user):
+    def me(request, user, body):
         return {"user": user}
 
-    async def board(request, user):
+    def board(request, user, body):
         return planner.board()
 
-    async def inbox(request, user):
+    def inbox(request, user, body):
         return planner.inbox()
 
-    async def inbox_create(request, user):
-        return planner.inbox_create(await body_of(request))
+    def inbox_create(request, user, body):
+        return planner.inbox_create(body)
 
-    async def create_task(request, user):
-        return planner.create(await body_of(request))
+    def create_task(request, user, body):
+        return planner.create(body)
 
-    async def act(request, user):
-        return planner.act(request.path_params["task_id"], await body_of(request))
+    def act(request, user, body):
+        return planner.act(request.path_params["task_id"], body)
 
-    async def batch(request, user):
-        return planner.batch(await body_of(request))
+    def batch(request, user, body):
+        return planner.batch(body)
 
-    async def close_start(request, user):
-        return planner.close_start(await body_of(request))
+    def close_start(request, user, body):
+        return planner.close_start(body)
 
-    async def close(request, user):
-        return planner.close(await body_of(request))
+    def close(request, user, body):
+        return planner.close(body)
 
-    async def done(request, user):
+    def done(request, user, body):
         return planner.done_this_week()
 
-    async def history(request, user):
+    def history(request, user, body):
         return planner.history(request.query_params.get("weeks", "4"))
 
-    async def settings_get(request, user):
+    def settings_get(request, user, body):
         return planner.settings_json()
 
-    async def settings_post(request, user):
-        return planner.save_settings(await body_of(request))
+    def settings_post(request, user, body):
+        return planner.save_settings(body)
 
-    async def events(request, user):
-        return planner.store_events(await body_of(request))
+    def events(request, user, body):
+        return planner.store_events(body)
 
     routes = [
         ("GET", "/api/me", me),
@@ -229,11 +253,14 @@ def create_app(
     @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
                    include_in_schema=False)
     async def api_404(request: Request, rest: str):
-        try:
-            user_of(request)
-        except AuthError as e:
-            return err(e.status, "auth")
-        return err(404, "not_found")
+        def work() -> Response:
+            try:
+                user_of(request)
+            except AuthError as e:
+                return err(e.status, "auth")
+            return err(404, "not_found")
+
+        return await run_in_threadpool(work)
 
     if static_dir is not None and static_dir.exists():
         from fastapi.staticfiles import StaticFiles

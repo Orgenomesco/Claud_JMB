@@ -181,7 +181,7 @@ def test_step_a_and_carried(tmp_path):
     assert job.tick() == "done"
     assert store.get(p)["day"] == "waiting" and store.get(p)["postponed"] == 1
     assert store.get(p)["waiting_since"] == MON
-    assert job.state.load()["carried"] == {"date": TUE.isoformat(), "ids": [p]}
+    assert job.state.load()["carried"] == {"date": TUE.isoformat(), "ids": [p], "done": True}
 
 
 def test_step_a_skipped_when_closed(tmp_path):
@@ -259,3 +259,102 @@ def test_alerts_disabled_without_channel(tmp_path):
 
     assert isinstance(load_notifier(None), NullNotifier)
     assert isinstance(load_notifier(tmp_path / "nada.json"), NullNotifier)
+
+
+# --- Correcciones de la revisión independiente -------------------------------------------
+
+
+class FailOnUpdate:
+    """Falla en la actualización número ``n``."""
+
+    def __init__(self, inner, n):
+        self.inner, self.n, self.count = inner, n, 0
+
+    def update(self, *a, **kw):
+        self.count += 1
+        if self.count == self.n:
+            raise StoreError(503, "down")
+        return self.inner.update(*a, **kw)
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+def test_step_a_partial_failure_records_each_id_and_resumes(tmp_path):
+    inner = MemoryStore()
+    job, _, clock = make_job(tmp_path, local(TUE, 0, 10), store=FailOnUpdate(inner, 2))
+    a = seed(inner, title="a", day="today")
+    b = seed(inner, title="b", day="today")
+    assert job.tick() == "failed"
+    carried = job.state.load()["carried"]
+    assert carried["done"] is False and len(carried["ids"]) == 1
+    clock.advance(minutes=5)
+    assert job.tick() == "done"
+    carried = job.state.load()["carried"]
+    assert carried["done"] is True and sorted(carried["ids"]) == sorted([a, b])
+    assert inner.get(a)["day"] == "waiting" and inner.get(b)["day"] == "waiting"
+
+
+def test_step_r_crash_between_create_and_record_does_not_duplicate(tmp_path):
+    job, store, clock = make_job(tmp_path, local(TUE, 0, 10),
+                                 recurring=[Recurring("r", "Correo", "workday")])
+    # Simula un corte: quedó apuntada como pendiente y la tarea sí se creó.
+    store.create("tasks", {"title": "Correo", "status": "not_started", "day": "today"})
+    job.state.update(lambda s: s.__setitem__("recur", {"r": {"task": None, "date": TUE.isoformat(),
+                                                             "pending": True}}))
+    assert job.tick() == "done"
+    rows = [r for r in store.all("tasks") if r["title"] == "Correo"]
+    assert len(rows) == 1
+    assert job.state.load()["recur"]["r"] == {"task": rows[0]["id"], "date": TUE.isoformat()}
+
+
+def test_step_r_pending_without_task_creates_it(tmp_path):
+    job, store, clock = make_job(tmp_path, local(TUE, 0, 10),
+                                 recurring=[Recurring("r", "Correo", "workday")])
+    job.state.update(lambda s: s.__setitem__("recur", {"r": {"task": None, "date": TUE.isoformat(),
+                                                             "pending": True}}))
+    job.tick()
+    assert len([r for r in store.all("tasks") if r["title"] == "Correo"]) == 1
+
+
+class FlakyNotifier:
+    enabled = True
+
+    def __init__(self):
+        self.ok = False
+        self.calls = []
+
+    def send(self, key, state):
+        self.calls.append((key, state))
+        return self.ok
+
+
+def test_alert_retried_until_sent(tmp_path):
+    inner = MemoryStore()
+    job, _, clock = make_job(tmp_path, local(SAT, 10), store=inner)
+    job.notifier = FlakyNotifier()
+    inner.fail_always(StoreError(503, "down"))
+    job.check_alerts()
+    clock.advance(minutes=30)
+    job.check_alerts()
+    job.check_alerts()
+    assert job.notifier.calls == [("store", "fail"), ("store", "fail")]
+    assert (job.state.load()["alerts"] or {}).get("store") is None
+    job.notifier.ok = True
+    job.check_alerts()
+    job.check_alerts()
+    assert job.notifier.calls[-1] == ("store", "fail") and len(job.notifier.calls) == 3
+    assert job.state.load()["alerts"]["store"] == "fail"
+
+
+def test_disabled_channel_still_records_state(tmp_path):
+    from planner.notify import NullNotifier
+
+    inner = MemoryStore()
+    job, _, clock = make_job(tmp_path, local(SAT, 10), store=inner)
+    job.notifier = NullNotifier()
+    inner.fail_always(StoreError(503, "down"))
+    job.check_alerts()
+    clock.advance(minutes=30)
+    job.check_alerts()
+    assert job.state.load()["alerts"]["store"] == "fail"

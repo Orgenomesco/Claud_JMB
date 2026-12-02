@@ -93,3 +93,14 @@ def ids_for(state: dict[str, Any], key: str, day: date) -> set[str]:
     if entry.get("date") == day.isoformat():
         return set(entry.get("ids") or [])
     return set()
+
+
+def add_id(state: dict[str, Any], key: str, day: date, tid: str, **extra: Any) -> None:
+    """Añade un id a ``state[key]`` del día (se vacía si era de otro día)."""
+    entry = state.get(key) or {}
+    if entry.get("date") != day.isoformat():
+        entry = {"date": day.isoformat(), "ids": []}
+    if tid not in entry["ids"]:
+        entry["ids"] = [*entry["ids"], tid]
+    entry.update(extra)
+    state[key] = entry
