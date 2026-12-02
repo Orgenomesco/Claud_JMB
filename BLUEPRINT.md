@@ -60,6 +60,19 @@ Fechas-hora en UTC ISO 8601 con milisegundos (`…Z`); fechas lógicas en la zon
 - Job caducado o fallido: `planner-job --rerun-today` (seguro de repetir: el paso a solo actúa una vez por día; b no sube lo que f metió hoy en Mañana; r no duplica).
 - `state.json` o `settings.json` corruptos: se usan valores por defecto (se registra `state_corrupt` / se ignora el fichero); el contenido de las tareas está solo en SQLite.
 
+## Interfaz (Fase 4)
+
+| Fichero | Qué hace |
+|---|---|
+| `static/index.html` | Esqueleto: pestañas (arriba en PC, abajo en móvil), `main`, barra inferior (avisos, deshacer, estado) y región viva. Sin scripts ni estilos en línea (CSP). |
+| `static/css/app.css` | Tokens de la paleta Grafito (claro/oscuro, `prefers-color-scheme` + `data-theme`), componentes de DESIGN §5, diseño adaptable (900 px), zonas seguras de iOS, `prefers-reduced-motion`. |
+| `static/js/app.js` | Pantallas Hoy (orden de SPEC §4), Mañana, Inbox (dos paneles / hoja), Historial (rejilla / lista con Próximas arriba), Ajustes; cerrar el día (3 pasos en móvil, 3 columnas + zona de borrar en PC); menú de tarjeta, diálogos, arrastre, atajos H/M/N/C/I, foco devuelto, aviso «Tenla como app». |
+| `static/js/api.js` | `request` (20 s) y `Sync`: cada acción se ve al instante, se envía a los 2 s si no se deshace, en serie y en orden; ids `tmp-…`; lote con `keepalive` al ocultar; lo no confirmado en 15 s se descarta al volver. |
+| `static/js/model.js` | Las reglas de `rules.py` en el navegador para pintar al instante (el servidor manda tras recargar). |
+| `static/js/track.js` | Registro de uso sin contenido (identificadores `data-ev`, nunca títulos ni ids). |
+| `planner/testserver.py` | Modo de prueba para las E2E: almacén falso que apunta las escrituras, reloj controlable, claves generadas, rutas `/_ctl/*`. |
+| `e2e/` | Playwright 1.63 (TESTS §2) con axe-core 4.10; perfiles iPhone y PC. |
+
 ## Horarios (derivados de P9)
 
 Cambio de día 00:00 → job 00:05, aviso en la web 00:20, aviso externo 00:30; ponerse al día hasta las 12:00.
@@ -83,11 +96,16 @@ Cambio de día 00:00 → job 00:05, aviso en la web 00:20, aviso externo 00:30; 
 | 2026-12-02 | Paso a, paso f y abrir el cierre apuntan cada id justo después de moverlo; la repetitiva se apunta como pendiente antes de crearla | Un fallo a mitad no deja movimientos sin registrar ni duplica tareas | Apuntar al final |
 | 2026-12-02 | Tarea inexistente → 404; rechazo del almacén → 400; almacén caído → 502 | Códigos de SPEC §8 | Todo 502 |
 | 2026-12-02 | Los textos del registro de uso solo admiten `[A-Za-z0-9_:.-]` | Imposible guardar un título o un nombre aunque el cliente se equivoque | Solo límite de longitud |
+| 2026-12-02 | En táctil se arrastra desde un asa (`touch-action: none`) manteniendo pulsado 220 ms; con ratón, desde toda la tarjeta | Sin asa, el navegador convierte el gesto en desplazamiento y cancela el arrastre; DESIGN §5 ya prevé el asa | Toda la tarjeta en táctil |
+| 2026-12-02 | No se repinta una lista desde que se pulsa una tarjeta hasta que se suelta | SortableJS pierde la tarjeta si se sustituye durante el arrastre | Repintar siempre |
+| 2026-12-02 | El aviso de deshacer solo se pausa con ratón real encima o con foco | En táctil, el «hover» que deja un toque lo pausaba para siempre | `mouseenter` |
+| 2026-12-02 | E2E del perfil iPhone con Chromium emulando el iPhone; WebKit real con `E2E_WEBKIT=1` | La descarga de WebKit está bloqueada en el entorno de desarrollo | Saltarse el perfil |
 | 2026-12-02 | `holidays` y `tzdata` como únicas dependencias del núcleo | Festivos offline y zonas horarias también en la imagen mínima | `date-holidays` en el navegador |
 
 ## Registro de cambios
 
 - 2026-12-02 · Fase 0: onboarding (`DECISIONS.md`).
 - 2026-12-02 · Fase 1: esquema SQLite 001 y aplicador de migraciones; 33 pruebas en verde dos veces.
+- 2026-12-02 · Fase 4: interfaz completa y modo de prueba; 30 escenarios E2E de TESTS §2 en dos perfiles (62 en verde dos veces, 2 omitidos por perfil), axe-core sin errores. Corregido en la cola de envío: recargaba el tablero cada 250 ms.
 - 2026-12-02 · Fase 3: API, autenticación, job, avisos y registro de uso. Revisión independiente de seguridad: sin fallos graves; 9 correcciones aplicadas (claves de Access sin bloquear la web, candado en la API, falsa alarma «auth», 500 sin cabeceras, avisos no enviados, duplicados en repetitivas, anotaciones a mitad, ids en eventos, detalles de validación). Pendiente para la Fase 5: `PLANNER_PUBLIC_ORIGIN` obligatorio y log de acceso de uvicorn apagado en la imagen. 257 pruebas en verde dos veces.
 - 2026-12-02 · Fase 2: núcleo (configuración, calendario, modelo, reglas, adaptador SQLite + almacén falso, reintentos); TESTS 1.1, 1.2, 1.3 (19–25) y 1.6; 162 pruebas en verde dos veces.

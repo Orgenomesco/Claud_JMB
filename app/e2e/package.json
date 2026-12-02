@@ -1,0 +1,12 @@
+{
+  "name": "planner-e2e",
+  "private": true,
+  "description": "Pruebas E2E del planificador (TESTS §2)",
+  "scripts": {
+    "test": "playwright test --trace off"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "axe-core": "4.10.3"
+  }
+}
